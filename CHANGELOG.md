@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.1](https://github.com/BSR-Server/AltairVelocity/compare/v1.2.0...v1.2.1) (2026-12-29)
+
+
+### Bug Fixes
+
+* **cache:** rebuild whitelist permissions from validated snapshots ([062b442](https://github.com/BSR-Server/AltairVelocity/commit/062b4429a05f33e4ca22a5924312453c8402c218))
+
 ## [1.2.0](https://github.com/BSR-Server/AltairVelocity/compare/v1.1.0...v1.2.0) (2024-06-17)
 
 
