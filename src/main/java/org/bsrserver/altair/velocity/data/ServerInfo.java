@@ -7,6 +7,8 @@ import java.time.LocalDate;
 
 @Data
 public class ServerInfo implements Serializable {
+    private static final long serialVersionUID = -1246339313714086620L;
+
     private final Integer serverId;
     private final String serverName;
     private final String givenName;

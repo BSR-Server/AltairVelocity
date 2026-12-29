@@ -8,323 +8,208 @@ import okhttp3.Response;
 import org.bsrserver.altair.velocity.AltairVelocity;
 import org.slf4j.Logger;
 
-import java.io.*;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.util.*;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
 
 public class DataManager {
-    private final OkHttpClient client = new OkHttpClient();
+    private static final int MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
+    private final OkHttpClient client = new OkHttpClient.Builder().callTimeout(10, TimeUnit.SECONDS).build();
     private final AltairVelocity altairVelocity;
     private final Logger logger;
-
-    private final File cacheFile;
-    private final HashMap<Integer, Account> accountHashMap = new HashMap<>();
-    private final List<String> quotations = new ArrayList<>();
-    private final HashMap<UUID, MinecraftProfile> minecraftProfileHashMap = new HashMap<>();
-    private final HashMap<String, ServerInfo> serverInfoHashMap = new HashMap<>();
-    private final List<ServerGroup> serverGroups = new ArrayList<>();
+    private final Path cacheFile;
+    private volatile CacheSnapshot current;
 
     public DataManager(AltairVelocity altairVelocity) {
         this.altairVelocity = altairVelocity;
         this.logger = altairVelocity.getLogger();
-        this.cacheFile = new File(altairVelocity.getDataDirectory().toAbsolutePath().toString(), "dataCache.dat");
-
-        // init data from cache
-        readFromFile();
-
-        // scheduled task
-        altairVelocity
-                .getScheduledExecutorService()
-                .scheduleWithFixedDelay(
-                        this::scheduledTask,
-                        0,
-                        60,
-                        TimeUnit.SECONDS
-                );
+        Path directory = altairVelocity.getDataDirectory().toAbsolutePath();
+        this.cacheFile = directory.resolve(CacheFiles.CURRENT_NAME);
+        loadCache();
+        altairVelocity.getScheduledExecutorService().scheduleWithFixedDelay(this::updateData, 0, 60, TimeUnit.SECONDS);
     }
 
-    private Cache getCache() {
-        return Cache
-                .builder()
-                .accountHashMap(accountHashMap)
-                .quotations(quotations)
-                .minecraftProfileHashMap(minecraftProfileHashMap)
-                .serverInfoHashMap(serverInfoHashMap)
-                .serverGroups(serverGroups)
-                .build();
-    }
-
-    private void saveToFile() {
-        try (ObjectOutputStream objectOutputStream = new ObjectOutputStream(new FileOutputStream(cacheFile))) {
-            objectOutputStream.writeObject(getCache());
-        } catch (IOException e) {
-            logger.error("Failed to save cache to file.", e);
-        }
-    }
-
-    private void readFromFile() {
-        if (cacheFile.exists()) {
-            try (ObjectInputStream objectInputStream = new ObjectInputStream(new FileInputStream(cacheFile))) {
-                // read cache
-                Cache cache = (Cache) objectInputStream.readObject();
-
-                // clear data
-                accountHashMap.clear();
-                quotations.clear();
-                minecraftProfileHashMap.clear();
-                serverInfoHashMap.clear();
-                serverGroups.clear();
-
-                // fill data
-                accountHashMap.putAll(cache.getAccountHashMap());
-                quotations.addAll(cache.getQuotations());
-                minecraftProfileHashMap.putAll(cache.getMinecraftProfileHashMap());
-                serverInfoHashMap.putAll(cache.getServerInfoHashMap());
-                serverGroups.addAll(cache.getServerGroups());
-            } catch (Exception e) {
-                logger.error("Failed to read cache from file.", e);
-            }
-        }
-    }
-
-    private void scheduledTask() {
-        this.updateData();
-    }
-
-    private Request createGetRequest(String path) {
-        String authorization = "KeySecuredClient " + altairVelocity.getConfig().getBackendSecuredClientKey();
-        return new Request.Builder()
-                .url(altairVelocity.getConfig().getBackendBaseUrl() + path)
-                .header("Authorization", authorization)
-                .build();
-    }
-
-    private void updateAccounts() {
-        // get accounts
-        JSONArray accountsJSONArray = null;
-        try (Response response = client.newCall(createGetRequest("/v1/auth/accounts")).execute()) {
-            if (response.body() != null) {
-                accountsJSONArray = JSONObject
-                        .parseObject(response.body().string())
-                        .getJSONObject("data")
-                        .getJSONArray("accounts");
-            }
-        } catch (IOException exception) {
-            logger.error("Failed to get accounts", exception);
-        }
-
-        // update accounts
-        if (accountsJSONArray != null) {
-            accountHashMap.clear();
-            for (JSONObject accountJSONObject : accountsJSONArray.toArray(JSONObject.class)) {
-                Account account = accountJSONObject.to(Account.class);
-                accountHashMap.put(account.getAccountId(), account);
-            }
-        }
-    }
-
-    private void updateQuotations() {
-        // get quotations
-        JSONArray quotationsJSONArray = null;
-        try (Response response = client.newCall(createGetRequest("/v1/hitokoto/quotations")).execute()) {
-            if (response.body() != null) {
-                quotationsJSONArray = JSONObject
-                        .parseObject(response.body().string())
-                        .getJSONObject("data")
-                        .getJSONArray("quotations");
-            }
-        } catch (IOException exception) {
-            logger.error("Failed to get quotations", exception);
-        }
-
-        // update quotations
-        if (quotationsJSONArray != null) {
-            quotations.clear();
-            for (JSONObject quotation : quotationsJSONArray.toArray(JSONObject.class)) {
-                quotations.add(quotation.getString("sourceName") + "：" + quotation.getString("content"));
-            }
-        }
-    }
-
-    private void updateMinecraftProfiles() {
-        // get minecraftProfiles
-        JSONArray minecraftProfilesJSONArray = null;
-        try (Response response = client.newCall(createGetRequest("/v1/minecraft/minecraftProfiles?getAll=true")).execute()) {
-            if (response.body() != null) {
-                minecraftProfilesJSONArray = JSONObject
-                        .parseObject(response.body().string())
-                        .getJSONObject("data")
-                        .getJSONArray("minecraftProfiles");
-            }
-        } catch (IOException exception) {
-            logger.error("Failed to get minecraftProfiles", exception);
-        }
-
-        // update minecraftProfiles
-        if (minecraftProfilesJSONArray != null) {
-            minecraftProfileHashMap.clear();
-            for (JSONObject minecraftProfileJSONObject : minecraftProfilesJSONArray.toArray(JSONObject.class)) {
-                MinecraftProfile minecraftProfile = minecraftProfileJSONObject.to(MinecraftProfile.class);
-                minecraftProfileHashMap.put(minecraftProfile.getUuid(), minecraftProfile);
-            }
-        }
-    }
-
-    private void updateServers() {
-        // get servers
-        JSONArray serversJSONArray = null;
-        try (Response response = client.newCall(createGetRequest("/v1/minecraft/servers")).execute()) {
-            if (response.body() != null) {
-                serversJSONArray = JSONObject
-                        .parseObject(response.body().string())
-                        .getJSONObject("data")
-                        .getJSONArray("servers");
-            }
-        } catch (IOException exception) {
-            logger.error("Failed to get servers", exception);
-        }
-
-        // update servers
-        if (serversJSONArray != null) {
-            serverInfoHashMap.clear();
-            for (JSONObject serverJSONObject : serversJSONArray.toArray(JSONObject.class)) {
-                serverInfoHashMap.put(
-                        serverJSONObject.getString("serverName"),
-                        new ServerInfo(
-                                serverJSONObject.getInteger("serverId"),
-                                serverJSONObject.getString("serverName"),
-                                serverJSONObject.getString("givenName"),
-                                LocalDate.parse(serverJSONObject.getString("foundationDate")),
-                                serverJSONObject.getInteger("priority")
-                        )
-                );
-            }
-        }
-    }
-
-    private void updateServerGroups() {
-        // get servers
-        JSONArray serverGroupsJSONArray = null;
-        try (Response response = client.newCall(createGetRequest("/v1/minecraft/serverGroups?withServers=true&withAccounts=true")).execute()) {
-            if (response.body() != null) {
-                serverGroupsJSONArray = JSONObject
-                        .parseObject(response.body().string())
-                        .getJSONObject("data")
-                        .getJSONArray("serverGroups");
-            }
-        } catch (IOException exception) {
-            logger.error("Failed to get serverGroups", exception);
-        }
-
-        // update servers
-        if (serverGroupsJSONArray != null) {
-            serverGroups.clear();
-            for (JSONObject serverGroupJSONObject : serverGroupsJSONArray.toArray(JSONObject.class)) {
-                ServerGroup serverGroup = serverGroupJSONObject.to(ServerGroup.class);
-                serverGroup.setParentObjects(new ArrayList<>());
-                serverGroup.setServerObjects(new ArrayList<>());
-                serverGroups.add(serverGroup);
-            }
-        }
-    }
-
-    private void fillServerGroups() {
-        for (ServerGroup serverGroup : serverGroups) {
-            // parents
-            serverGroup.getParentObjects().addAll(
-                    serverGroups
-                            .stream()
-                            .filter(parent -> serverGroup
-                                    .getParents()
-                                    .contains(parent.getGroupId())
-                            )
-                            .toList()
-            );
-
-            // servers
-            serverGroup.getServerObjects().addAll(
-                    serverInfoHashMap
-                            .values()
-                            .stream()
-                            .filter(serverInfo -> serverGroup
-                                    .getServers()
-                                    .contains(serverInfo.getServerId())
-                            )
-                            .toList()
-            );
-        }
-    }
-
-    synchronized public void updateData() {
-        // update data
+    private void loadCache() {
+        if (Files.notExists(cacheFile, LinkOption.NOFOLLOW_LINKS)) return;
         try {
-            CompletableFuture
-                    .allOf(
-                            CompletableFuture.runAsync(this::updateAccounts),
-                            CompletableFuture.runAsync(this::updateQuotations),
-                            CompletableFuture.runAsync(this::updateMinecraftProfiles),
-                            CompletableFuture.runAsync(this::updateServers),
-                            CompletableFuture.runAsync(this::updateServerGroups)
-                    )
-                    .get();
-        } catch (Exception e) {
-            altairVelocity.getLogger().error("Failed to get update some data", e);
+            current = CacheFiles.read(cacheFile);
+            logger.info("Loaded Altair cache v2");
+        } catch (IOException | ClassNotFoundException | RuntimeException e) {
+            logger.warn("Rejected {} ({}); no valid permission snapshot until a complete refresh",
+                    cacheFile.getFileName(), e.getClass().getSimpleName());
         }
+    }
 
-        // save to file
-        saveToFile();
+    private <T> List<T> fetch(String path, String field, Function<JSONObject, T> parse) throws IOException {
+        var config = altairVelocity.getConfig();
+        try {
+            Request request = new Request.Builder().url(config.getBackendBaseUrl() + path)
+                    .header("Authorization", "KeySecuredClient " + config.getBackendSecuredClientKey()).build();
+            try (Response response = client.newCall(request).execute()) {
+                if (response.code() != 200) throw new InvalidResponse(field + " HTTP " + response.code());
+                if (response.body() == null) throw new InvalidResponse(field + " has no response body");
+                byte[] bytes = response.body().byteStream().readNBytes(MAX_RESPONSE_BYTES + 1);
+                if (bytes.length > MAX_RESPONSE_BYTES) throw new InvalidResponse(field + " response too large");
+                JSONObject root = JSONObject.parseObject(new String(bytes, StandardCharsets.UTF_8));
+                if (root == null || !"success".equals(root.get("status")) || !(root.get("data") instanceof JSONObject data)
+                        || !(data.get(field) instanceof JSONArray array)) throw new InvalidResponse(field + " invalid success envelope or missing data array");
+                var rows = new ArrayList<T>(array.size());
+                for (Object row : array) {
+                    if (!(row instanceof JSONObject object)) throw new InvalidResponse(field + " contains a non-object record");
+                    rows.add(parse.apply(object));
+                }
+                return rows;
+            }
+        } catch (InvalidResponse e) {
+            throw e;
+        } catch (RuntimeException e) {
+            // Do not log remote response bodies, URL parameters or credentials from parsing exceptions.
+            throw new IOException(field + " malformed response or configuration (" + e.getClass().getSimpleName() + ")");
+        } catch (IOException e) {
+            // Transport errors may contain the remote URL.
+            throw new IOException(field + " request failed (" + e.getClass().getSimpleName() + ")");
+        }
+    }
 
-        // fill objects to serverGroups
-        fillServerGroups();
+    private static final class InvalidResponse extends IOException {
+        InvalidResponse(String message) {
+            super(message);
+        }
+    }
+
+    /** Serializes writers only. Readers always use one already-published snapshot without taking this lock. */
+    public synchronized boolean updateData() {
+        CacheSnapshot next;
+        try {
+            var accounts = index(fetch("/v1/auth/accounts", "accounts", DataManager::parseAccount), Account::getAccountId);
+            var quotes = fetch("/v1/hitokoto/quotations", "quotations",
+                    row -> optionalString(row, "sourceName") + "：" + string(row, "content"));
+            var profiles = index(fetch("/v1/minecraft/minecraftProfiles?getAll=true", "minecraftProfiles",
+                    DataManager::parseProfile), MinecraftProfile::getUuid);
+            var servers = index(fetch("/v1/minecraft/servers", "servers", DataManager::parseServer), ServerInfo::getServerName);
+            var groups = fetch("/v1/minecraft/serverGroups?withServers=true&withAccounts=true", "serverGroups", DataManager::parseGroup);
+            next = new CacheSnapshot(Cache.builder().accountHashMap(accounts).quotations(quotes)
+                    .minecraftProfileHashMap(profiles).serverInfoHashMap(servers).serverGroups(groups).build());
+        } catch (IOException e) {
+            logger.warn("Altair refresh rejected: {}; {}", e.getMessage(), fallbackStatus());
+            return false;
+        } catch (RuntimeException e) {
+            // Cache validation errors are intentionally not rendered with row data.
+            logger.warn("Altair refresh rejected: inconsistent snapshot ({}); {}", e.getClass().getSimpleName(), fallbackStatus());
+            return false;
+        }
+        try {
+            CacheFiles.write(cacheFile, next);
+        } catch (IOException | RuntimeException e) {
+            logger.warn("Altair refresh rejected: cache v2 write failed ({}); {}", e.getClass().getSimpleName(), fallbackStatus());
+            return false;
+        }
+        current = next;
+        return true;
+    }
+
+    private String fallbackStatus() {
+        return current == null ? "no valid permission snapshot" : "retaining previous complete snapshot";
+    }
+
+    private static <K, T> HashMap<K, T> index(List<T> rows, Function<T, K> key) {
+        var result = new HashMap<K, T>();
+        for (T row : rows) {
+            T previous = result.putIfAbsent(key.apply(row), row);
+            if (previous != null && !previous.equals(row)) throw new IllegalArgumentException("conflicting record key");
+        }
+        return result;
+    }
+
+    private static Account parseAccount(JSONObject row) {
+        var account = new Account();
+        account.setAccountId(integer(row.get("accountId")));
+        account.setUsername(string(row, "username"));
+        account.setRole(Role.valueOf(string(row, "role")));
+        account.setIsBanned(bool(row, "isBanned"));
+        account.setIsActive(bool(row, "isActive"));
+        return account;
+    }
+
+    private static MinecraftProfile parseProfile(JSONObject row) {
+        var profile = new MinecraftProfile();
+        profile.setUuid(UUID.fromString(string(row, "uuid")));
+        profile.setAccountId(integer(row.get("accountId")));
+        if (row.get("scheduledDeletionAt") != null) profile.setScheduledDeletionAt(Instant.parse(string(row, "scheduledDeletionAt")));
+        return profile;
+    }
+
+    private static ServerInfo parseServer(JSONObject row) {
+        return new ServerInfo(integer(row.get("serverId")), string(row, "serverName"), optionalString(row, "givenName"),
+                LocalDate.parse(string(row, "foundationDate")), integer(row.get("priority")));
+    }
+
+    private static ServerGroup parseGroup(JSONObject row) {
+        var group = new ServerGroup();
+        group.setGroupId(integer(row.get("groupId")));
+        group.setName(string(row, "name"));
+        group.setParents(ids(row, "parents"));
+        group.setServers(ids(row, "servers"));
+        group.setAccounts(ids(row, "accounts"));
+        return group;
+    }
+
+    private static List<Integer> ids(JSONObject row, String field) {
+        if (!(row.get(field) instanceof JSONArray array)) throw new IllegalArgumentException(field + " is not an array");
+        var ids = new ArrayList<Integer>(array.size());
+        for (Object value : array) ids.add(integer(value));
+        return ids;
+    }
+
+    private static int integer(Object value) {
+        if (value instanceof Integer n) return n;
+        if (value instanceof Long n) return Math.toIntExact(n);
+        throw new IllegalArgumentException("expected an integer");
+    }
+
+    private static String string(JSONObject row, String field) {
+        if (row.get(field) instanceof String value) return value;
+        throw new IllegalArgumentException("expected a string");
+    }
+
+    private static String optionalString(JSONObject row, String field) {
+        return row.get(field) == null ? null : string(row, field);
+    }
+
+    private static boolean bool(JSONObject row, String field) {
+        if (row.get(field) instanceof Boolean value) return value;
+        throw new IllegalArgumentException("expected a boolean");
     }
 
     public String getDebugInfo() {
-        return "Cache: " + getCache().toString();
+        CacheSnapshot snapshot = current;
+        return snapshot == null ? "No valid permission snapshot" : snapshot.summary();
     }
 
     public Optional<ServerInfo> getServerInfo(String serverName) {
-        return Optional.ofNullable(serverInfoHashMap.get(serverName));
+        CacheSnapshot snapshot = current;
+        return snapshot == null ? Optional.empty() : snapshot.getServerInfo(serverName);
     }
 
     public String getRandomQuotation() {
-        if (!quotations.isEmpty()) {
-            return quotations.get((int) (Math.random() * quotations.size()));
-        } else {
-            return "";
-        }
+        CacheSnapshot snapshot = current;
+        return snapshot == null ? "" : snapshot.randomQuotation();
     }
 
     public Optional<Account> getAccount(UUID uuid) {
-        // get minecraft profile
-        MinecraftProfile minecraftProfile = minecraftProfileHashMap.get(uuid);
-        if (minecraftProfile == null || minecraftProfile.getScheduledDeletionAt() != null) {
-            return Optional.empty();
-        }
-
-        // get account
-        return Optional.ofNullable(accountHashMap.get(minecraftProfile.getAccountId()));
+        CacheSnapshot snapshot = current;
+        return snapshot == null ? Optional.empty() : snapshot.getAccount(uuid);
     }
 
     public boolean isWhitelisted(UUID uuid, String serverName) {
-        // get account
-        Integer accountId = getAccount(uuid).map(Account::getAccountId).orElse(null);
-        if (accountId == null) {
-            return false;
-        }
-
-        // check server group
-        for (ServerGroup serverGroup : serverGroups) {
-            if (
-                    serverGroup.getAccounts().contains(accountId)
-                            && serverGroup.getAllServers().stream().anyMatch(serverInfo -> serverInfo.getServerName().equals(serverName))
-            ) {
-                return true;
-            }
-        }
-
-        // default
-        return false;
+        CacheSnapshot snapshot = current;
+        return snapshot != null && snapshot.isWhitelisted(uuid, serverName);
     }
 }

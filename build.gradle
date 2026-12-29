@@ -20,6 +20,8 @@ dependencies {
     // velocity
     compileOnly 'com.velocitypowered:velocity-api:3.3.0-SNAPSHOT'
     annotationProcessor 'com.velocitypowered:velocity-api:3.3.0-SNAPSHOT'
+    testImplementation 'com.velocitypowered:velocity-api:3.3.0-SNAPSHOT'
+    testRuntimeOnly 'com.moandjiezana.toml:toml4j:0.7.2'
 
     // lombok
     compileOnly 'org.projectlombok:lombok:1.18.32'

@@ -105,6 +105,7 @@ public class WhitelistEventHandler implements ILoginEventHandler, IServerPreConn
 
     @Override
     public void onServerPreConnectedEvent(AltairVelocity altairVelocity, ServerPreConnectEvent event) {
+        // Account status is checked on LoginEvent; pre-connect uses one snapshot for binding and server membership.
         WhitelistCheckResult result = checkWhitelisted(
                 altairVelocity,
                 event.getPlayer(),

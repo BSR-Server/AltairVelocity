@@ -11,6 +11,8 @@ import java.util.UUID;
 @Data
 @Builder
 public class Cache implements Serializable {
+    private static final long serialVersionUID = 7079772593936445251L;
+
     private final HashMap<Integer, Account> accountHashMap;
     private final List<String> quotations;
     private final HashMap<UUID, MinecraftProfile> minecraftProfileHashMap;

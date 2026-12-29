@@ -6,6 +6,8 @@ import java.io.Serializable;
 
 @Data
 public class Account implements Serializable {
+    private static final long serialVersionUID = 2304530924795209895L;
+
     private Integer accountId;
     private String username;
     private Role role;

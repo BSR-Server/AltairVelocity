@@ -36,7 +36,10 @@ public class DataCommandFactory {
                 .then(
                         BrigadierCommand.literalArgumentBuilder("update")
                                 .executes(context -> {
-                                    altairVelocity.getDataManager().updateData();
+                                    if (!altairVelocity.getDataManager().updateData()) {
+                                        context.getSource().sendMessage(Component.text("Data refresh failed; cache unchanged", NamedTextColor.RED));
+                                        return 0;
+                                    }
                                     context.getSource().sendMessage(Component.text("Data updated", NamedTextColor.GREEN));
                                     return Command.SINGLE_SUCCESS;
                                 })
